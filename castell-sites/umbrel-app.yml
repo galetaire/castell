@@ -4,7 +4,7 @@ name: Castell
 tagline: Host your Handshake websites secured with DANE
 icon: https://raw.githubusercontent.com/galetaire/castell/main/castell-sites/castell.png
 category: networking
-version: "0.4.0"
+version: "0.5.0"
 port: 4747
 description: >-
   Castell hosts websites for your Handshake (HNS) names on
@@ -42,10 +42,10 @@ gallery:
   - https://raw.githubusercontent.com/galetaire/castell/main/castell-sites/gallery/2.png
   - https://raw.githubusercontent.com/galetaire/castell/main/castell-sites/gallery/3.png
 releaseNotes: >-
-  Stateless DANE proofs (beta): each site can carry, inside its certificate,
-  the on-chain proof of its DS record and the DNSSEC chain of its TLSA record,
-  so Stateless DANE clients can check it without any DNS lookups. Turn it on
-  per site; the proofs refresh daily. Browsers are unaffected.
+  Nostr identities: make any of your Handshake names a Nostr identity, for the
+  name itself or name@yourname. Paste an npub, and Castell serves the NIP-05
+  nostr.json file, shows the _nostr TXT record to publish at your DNS host,
+  and checks both.
 dependencies: []
 path: ""
 defaultUsername: ""
