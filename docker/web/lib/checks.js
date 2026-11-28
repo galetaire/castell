@@ -3,15 +3,17 @@
 const https = require('https');
 const certs = require('./certs');
 const dns = require('./dns');
+const nostr = require('./nostr');
 
 // Node reports a refused connection to "localhost" as an AggregateError with no message.
 const errorText = e => e.code || e.message || (e.errors && e.errors[0] && e.errors[0].code) || String(e);
 
-// GET / over TLS with the site's name, and report the status and the served key's TLSA value.
-function fetchServed(host, port, servername) {
+// GET a path (/ by default) over TLS with the site's name, and report the
+// status and the served key's TLSA value (with the body, when asked for).
+function fetchServed(host, port, servername, {path = '/', body = false} = {}) {
   return new Promise((resolve, reject) => {
     const req = https.request({
-      host, port, servername, path: '/', method: 'GET',
+      host, port, servername, path, method: 'GET',
       headers: {Host: servername},
       // The certificate is self-signed; what matters is whether its key matches the TLSA record
       rejectUnauthorized: false,
@@ -19,12 +21,20 @@ function fetchServed(host, port, servername) {
       timeout: 6000,
     }, res => {
       const cert = res.socket.getPeerX509Certificate();
-      res.resume();
-      resolve({
+      const served = {
         status: res.statusCode,
+        headers: res.headers,
         tlsa: cert ? certs.tlsaFromCert(cert) : null,
         issuer: cert ? cert.issuer.split('\n').join(', ') : 'none',
-      });
+      };
+      if (!body) {
+        res.resume();
+        return resolve(served);
+      }
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({...served, body: Buffer.concat(chunks).toString('utf8')}));
+      res.on('error', reject);
     });
     req.on('timeout', () => req.destroy(new Error('timed out')));
     req.on('error', reject);
@@ -126,12 +136,61 @@ async function checkPublic(site, tlsa, settings) {
   }
 }
 
+// ---------- Nostr (NOSTR-RECORD.md) ----------
+
+// One check per identity: its _nostr TXT record names the same key.
+function checkNostrRecord(site, identity, settings) {
+  const id = nostr.display(identity.local, site.name);
+  const name = nostr.owner(identity.local, site.name);
+  const parsed = values => values.map(nostr.parseTxt).filter(Boolean);
+  return checkRecord({id: `nostr-${identity.local}`, label: `Nostr record for ${id}`}, settings.dnsServer, name, 'TXT',
+    values => {
+      const keys = new Set(parsed(values).map(r => r.pk));
+      return keys.size === 1 && keys.has(identity.pubkey);
+    },
+    values => {
+      const keys = [...new Set(parsed(values).map(r => r.pk))];
+      if (!keys.length) return `${name} has TXT records, but none starts with v=nostr1;pk=`;
+      if (keys.length > 1) return `${name} names ${keys.length} different keys, so clients treat it as invalid. Keep one record.`;
+      return `${name} names another key (${nostr.hexToNpub(keys[0]).slice(0, 16)}…), not ${nostr.hexToNpub(identity.pubkey).slice(0, 16)}…`;
+    });
+}
+
+// Caddy serves /.well-known/nostr.json with every identity, as NIP-05 clients expect.
+async function checkNostrJson(site, caddy) {
+  const check = {id: 'nostr-json', label: `NIP-05 file at https://${site.name}/.well-known/nostr.json`};
+  let served;
+  try {
+    served = await fetchServed(caddy.host, caddy.port, site.name, {path: '/.well-known/nostr.json?name=_', body: true});
+  } catch (e) {
+    return {...check, status: 'fail', detail: `could not reach Caddy (${errorText(e)})`};
+  }
+  if (served.status >= 300 && served.status < 400) return {...check, status: 'fail', detail: `Caddy answers with a redirect (HTTP ${served.status}); NIP-05 clients ignore redirects`};
+  if (served.status !== 200) return {...check, status: 'fail', detail: `HTTP ${served.status}. Caddy reloads a few seconds after a change; try again shortly.`};
+  let doc;
+  try {
+    doc = JSON.parse(served.body);
+  } catch (e) {
+    return {...check, status: 'fail', detail: 'the file Caddy serves is not JSON'};
+  }
+  const missing = site.nostr.filter(i => !doc.names || doc.names[i.local] !== i.pubkey);
+  if (missing.length) return {...check, status: 'fail', detail: `missing or different: ${missing.map(i => nostr.display(i.local, site.name)).join(', ')}`};
+  if (served.headers['access-control-allow-origin'] !== '*') return {...check, status: 'warn', detail: 'served without Access-Control-Allow-Origin: *, so web clients can\'t read it'};
+  return {...check, status: 'ok', detail: `serves ${site.nostr.length === 1 ? 'the identity' : `all ${site.nostr.length} identities`}, readable by web clients`};
+}
+
+function nostrChecks(site, settings, caddy) {
+  if (!site.nostr || !site.nostr.length) return [];
+  return [...site.nostr.map(identity => checkNostrRecord(site, identity, settings)), checkNostrJson(site, caddy)];
+}
+
 async function run(site, tlsa, settings, caddy) {
   return Promise.all([
     checkCaddy(site, tlsa, caddy),
     checkA(site, settings),
     checkTlsa(site, tlsa, settings),
     checkPublic(site, tlsa, settings),
+    ...nostrChecks(site, settings, caddy),
   ]);
 }
 

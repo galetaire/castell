@@ -33,10 +33,31 @@ function render(sites) {
       `\ttls ${dir}/${site.certFile} ${dir}/key.pem`,
       '\tencode gzip',
     );
-    if (site.mode === 'proxy') {
-      lines.push(`\treverse_proxy ${site.upstream}`);
+    const content = site.mode === 'proxy'
+      ? [`reverse_proxy ${site.upstream}`]
+      : [`root * ${dir}/site`, 'file_server'];
+    if (site.nostr && site.nostr.length) {
+      // NIP-05 for the name itself (not its subdomains, which are other names),
+      // before the site or app; CORS so web clients can read it, and no redirect
+      lines.push(
+        '\t@nostr {',
+        `\t\thost ${site.name}`,
+        '\t\tpath /.well-known/nostr.json',
+        '\t}',
+        '\thandle @nostr {',
+        '\t\theader Access-Control-Allow-Origin *',
+        '\t\theader Content-Type "application/json; charset=utf-8"',
+        '\t\theader Cache-Control "max-age=300"',
+        `\t\troot * ${dir}`,
+        '\t\trewrite * /nostr.json',
+        '\t\tfile_server',
+        '\t}',
+        '\thandle {',
+        ...content.map(line => `\t\t${line}`),
+        '\t}',
+      );
     } else {
-      lines.push(`\troot * ${dir}/site`, '\tfile_server');
+      lines.push(...content.map(line => `\t${line}`));
     }
     lines.push('}');
   }

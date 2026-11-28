@@ -16,6 +16,11 @@ const {makeZone} = require('./zone');
 
 const zone = makeZone('mysite');
 zone.tlsaFor('mysite');
+// A _nostr record for mysite itself, and a wrong one for ana@mysite
+const NOSTR_HEX = '3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d';
+const txt = (name, value) => ({name, type: TYPES.TXT, ttl: 300, rdata: Buffer.concat([Buffer.from([value.length]), Buffer.from(value)])});
+zone.add('_nostr.mysite', [txt('_nostr.mysite', `v=nostr1;pk=${NOSTR_HEX}`)]);
+zone.add('ana._nostr.mysite', [txt('ana._nostr.mysite', `v=nostr1;pk=${'ab'.repeat(32)}`)]);
 // blog.mysite gets no TLSA record
 
 let serviceFails = false;
@@ -146,4 +151,33 @@ test('turned off: the certificate is reissued without the proofs', async () => {
   assert.equal(site.sdane.inCertificate, false);
   assert.deepEqual(servedProofs(site), {urkel: null, dnssec: null});
   await assert.rejects(api('POST', 'api/sites/mysite/sdane/refresh'), /Turn on Stateless DANE proofs/);
+});
+
+test('Nostr identities: nostr.json, Caddyfile, records and checks', async () => {
+  const site = await api('PUT', 'api/sites/mysite/nostr', {identities: [
+    {local: '_', pubkey: 'npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6', relays: 'wss://nos.lol'},
+    {local: 'ana', pubkey: 'cd'.repeat(32)},
+  ]});
+  assert.deepEqual(site.nostr.map(i => [i.identifier, i.owner, i.relativeOwner]),
+    [['mysite', '_nostr.mysite', '_nostr'], ['ana@mysite', 'ana._nostr.mysite', 'ana._nostr']]);
+  assert.equal(site.nostr[0].value, `v=nostr1;pk=${NOSTR_HEX};relays=wss://nos.lol`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(siteFile('mysite', 'nostr.json'), 'utf8')),
+    {names: {_: NOSTR_HEX, ana: 'cd'.repeat(32)}, relays: {[NOSTR_HEX]: ['wss://nos.lol']}});
+  assert.match(fs.readFileSync(path.join(dataDir, 'Caddyfile'), 'utf8'), /handle @nostr/);
+
+  const {checks} = await api('POST', 'api/sites/mysite/verify');
+  const byId = Object.fromEntries(checks.map(c => [c.id, c]));
+  assert.equal(byId['nostr-_'].status, 'ok', byId['nostr-_'].detail);
+  assert.equal(byId['nostr-ana'].status, 'fail');
+  assert.match(byId['nostr-ana'].detail, /another key/);
+  assert.ok(byId['nostr-json'], 'the NIP-05 file is checked too');
+
+  const records = await fetch(`http://127.0.0.1:${PORT}/api/sites/mysite/download/records`).then(r => r.text());
+  assert.match(records, /Name: {3}ana\._nostr/);
+
+  await assert.rejects(api('PUT', 'api/sites/mysite/nostr', {identities: [{pubkey: 'nsec1xyz'}]}), /npub/);
+  const cleared = await api('PUT', 'api/sites/mysite/nostr', {identities: []});
+  assert.deepEqual(cleared.nostr, []);
+  assert.equal(fs.existsSync(siteFile('mysite', 'nostr.json')), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(dataDir, 'Caddyfile'), 'utf8'), /nostr/);
 });

@@ -1,6 +1,6 @@
 'use strict';
 
-// Minimal DNS client for A and TLSA lookups. The server is either:
+// Minimal DNS client for A, TLSA and TXT lookups. The server is either:
 // - a nameserver, "host" or "host:port" (plain DNS over UDP, TCP if truncated).
 //   Usually your DNS host's own nameserver (e.g. a.ns.yeil.org): it answers
 //   authoritatively for your zone, so it shows exactly what you published.
@@ -8,7 +8,7 @@
 const dgram = require('dgram');
 const net = require('net');
 
-const TYPES = {A: 1, DS: 43, RRSIG: 46, DNSKEY: 48, TLSA: 52, OPT: 41};
+const TYPES = {A: 1, TXT: 16, DS: 43, RRSIG: 46, DNSKEY: 48, TLSA: 52, OPT: 41};
 const RCODES = {0: 'NOERROR', 1: 'FORMERR', 2: 'SERVFAIL', 3: 'NXDOMAIN', 5: 'REFUSED'};
 const TIMEOUT = 6000;
 
@@ -63,6 +63,11 @@ function parseResponse(buf) {
       result.answers.push({type: 'A', value: [...data].join('.')});
     } else if (type === TYPES.TLSA && length > 3) {
       result.answers.push({type: 'TLSA', value: `${data[0]} ${data[1]} ${data[2]} ${data.subarray(3).toString('hex')}`});
+    } else if (type === TYPES.TXT) {
+      // One or more length-prefixed strings, joined (RFC 1035 3.3.14)
+      const strings = [];
+      for (let i = 0; i < data.length; i += data[i] + 1) strings.push(data.subarray(i + 1, i + 1 + data[i]));
+      result.answers.push({type: 'TXT', value: Buffer.concat(strings).toString('utf8')});
     } else if (type === TYPES.RRSIG) {
       result.signed = true;
     }

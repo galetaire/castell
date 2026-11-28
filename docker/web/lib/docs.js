@@ -1,6 +1,7 @@
 'use strict';
 
 // The per-site documents Castell offers for download, and the starter page.
+const nostr = require('./nostr');
 
 const escapeHtml = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
@@ -20,7 +21,7 @@ function records(site, tlsa, settings, hostPort) {
   return `DNS records for: ${v.name}
 ${'='.repeat(17 + v.name.length)}
 
-Publish both at your DNS host (the authoritative, DNSSEC-signed zone, e.g. Yeil).
+Publish ${site.nostr && site.nostr.length ? 'these' : 'both'} at your DNS host (the authoritative, DNSSEC-signed zone, e.g. Yeil).
 
 1) A record: points the name at your ${v.vps ? 'VPS' : 'home connection'}
    Name:   @            (i.e. ${v.name})
@@ -32,7 +33,7 @@ Publish both at your DNS host (the authoritative, DNSSEC-signed zone, e.g. Yeil)
    Type:   TLSA
    Value:  ${v.tlsa}
 
-Notes
+${nostrRecords(site)}Notes
 -----
 - The TLSA value pins the PUBLIC KEY. Reissuing the certificate from the same
   key keeps this record valid; only a new key needs a new TLSA record.
@@ -41,6 +42,35 @@ Notes
 - If your ${v.vps ? 'VPS' : 'public'} IP changes, update only the A record.
 - The name must be delegated to your DNS host in the Handshake root (NS + DS
   records, set once in Bob Wallet).
+`;
+}
+
+// The _nostr TXT records (NOSTR-RECORD.md), numbered after the A and TLSA records
+function nostrRecords(site) {
+  return nostr.view(site).map((identity, i) => `${i + 3}) TXT record: Nostr identity ${identity.identifier}
+   Name:   ${identity.relativeOwner}${' '.repeat(Math.max(1, 13 - identity.relativeOwner.length))}(i.e. ${identity.owner})
+   Type:   TXT
+   Value:  ${identity.value}
+
+`).join('');
+}
+
+function nostrReadme(site) {
+  const identities = nostr.view(site);
+  if (!identities.length) return '';
+  return `## Nostr
+
+Castell serves \`https://${site.name}/.well-known/nostr.json\` (NIP-05) for these
+identities, and the \`_nostr\` records below publish the same keys in DNS, signed
+with DNSSEC, for clients that check Handshake names directly.
+
+| Identity | Public key | Record |
+|---|---|---|
+${identities.map(i => `| \`${i.identifier}\` | \`${i.npub}\` | \`${i.owner}\` TXT \`${i.value}\` |`).join('\n')}
+
+In your Nostr app, set the profile's NIP-05 field to the identity
+(\`_@${site.name}\` shows as just \`${site.name}\`), so both sides point at each other.
+
 `;
 }
 
@@ -109,7 +139,7 @@ The name's records in the Handshake root must point at your DNS host: its \`NS\`
 records and the \`DS\` record it gives you.
 
 ${v.vps ? vpsSection(v) : routerSection(v)}
-## Key
+${nostrReadme(site)}## Key
 
 The private key is in Castell's data folder on the Umbrel
 (\`~/umbrel/app-data/castell-sites/data/sites/${v.name}/key.pem\`). Keep a backup

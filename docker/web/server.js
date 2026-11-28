@@ -15,6 +15,7 @@ const certs = require('./lib/certs');
 const checks = require('./lib/checks');
 const dns = require('./lib/dns');
 const docs = require('./lib/docs');
+const nostr = require('./lib/nostr');
 const sdane = require('./lib/sdane');
 const source = require('./lib/source');
 const state = require('./lib/state');
@@ -106,6 +107,7 @@ function siteView(site) {
     tlsa: certs.tlsaFromKeyFile(keyFile(site.name)),
     cert,
     sdane: {enabled: false, ...site.sdane, inCertificate: certHasProofs(site)},
+    nostr: nostr.view(site),
   };
 }
 
@@ -189,6 +191,23 @@ function renewCert(name) {
     const current = state.load();
     const site = findSite(current, name);
     await reissue(current, site, site.sdane && site.sdane.enabled ? storedProofs(name) : null);
+    return siteView(site);
+  });
+}
+
+// ---------- Nostr identities ----------
+
+// Replaces the site's Nostr identities (NOSTR-RECORD.md); an empty list removes them.
+function setNostr(name, body) {
+  const identities = nostr.normalizeIdentities(body.identities);
+  return state.withLock(async () => {
+    const current = state.load();
+    const site = findSite(current, name);
+    if (identities.length) site.nostr = identities;
+    else delete site.nostr;
+    // The file first, then the Caddyfile that serves it
+    nostr.writeFile(site);
+    saveAndReload(current);
     return siteView(site);
   });
 }
@@ -446,6 +465,8 @@ route('DELETE', /^\/api\/sites\/([^/]+)$/, async ({params}) => {
 });
 route('POST', /^\/api\/sites\/([^/]+)\/renew$/, async ({params}) => renewCert(params[0]));
 
+route('PUT', /^\/api\/sites\/([^/]+)\/nostr$/, async ({params, body}) => setNostr(params[0], body));
+
 route('PUT', /^\/api\/sites\/([^/]+)\/sdane$/, async ({params, body}) => setProofs(params[0], body.enabled === true));
 route('POST', /^\/api\/sites\/([^/]+)\/sdane\/refresh$/, async ({params}) => {
   const site = findSite(state.load(), params[0]);
@@ -534,7 +555,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 fs.mkdirSync(state.SITES_DIR, {recursive: true});
-// Always rewrite the Caddyfile on start, so a new Castell version's config takes effect
+// Always rewrite the Caddyfile (and the nostr.json files it serves) on start,
+// so a new Castell version's config takes effect
+for (const site of state.load().sites) nostr.writeFile(site);
 caddy.write(state.load().sites);
 
 server.listen(PORT, () => {

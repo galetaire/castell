@@ -16,6 +16,7 @@ For each name, Castell:
 - shows the exact `A` and `TLSA` records with copy buttons, and the router rule or VPS route;
 - generates `dns-records.txt` and a `README.md` for the site;
 - optionally embeds **Stateless DANE proofs** in the certificate ([below](#stateless-dane-proofs-beta));
+- optionally makes the name a **Nostr identity** ([below](#nostr-identities));
 - **verifies** the result: the served certificate matches the TLSA value, both records are published and DNSSEC-signed at your DNS host, and the site answers on your public IP.
 
 Three steps happen outside the Umbrel, so they stay manual:
@@ -50,6 +51,23 @@ TLS ends in Caddy with each site's own key, so nothing in between can re-sign th
 **Why port 8443?** umbrelOS uses host port 443 itself. The router maps the public port 443 to 8443, so visitors still connect on 443 and the TLSA name stays `_443._tcp.<name>`. (Mattermost also publishes 8443, so the two can't run together.)
 
 **DNS checks.** Castell asks your DNS host's nameserver directly (default `a.ns.yeil.org`), which answers authoritatively for your zone and shows exactly what you published, signatures included. Public Handshake DNS-over-HTTPS resolvers come and go (as of October 2026, `hnsdoh.com` refuses Handshake names), but you can set one in Castell's settings.
+
+## Nostr identities
+
+A site can carry Nostr identities: the name itself (`ismael`, NIP-05's `_@ismael`)
+and names under it (`ana@ismael`). For each one, paste the npub in the site's
+**Nostr identities** card. Castell then:
+
+- serves `https://<name>/.well-known/nostr.json` (NIP-05), with
+  `Access-Control-Allow-Origin: *`, for static sites and forwarded apps alike
+  (only on the name itself, not its subdomains);
+- shows the `_nostr` `TXT` record to publish at your DNS host, e.g.
+  `_nostr` → `v=nostr1;pk=<hex>;relays=wss://…`;
+- checks that the record names the same key, and that Caddy serves the file.
+
+The `TXT` record lets Handshake-aware clients check the identity through DNSSEC
+alone, without a web server. The format is in [NOSTR-RECORD.md](NOSTR-RECORD.md).
+Then set your profile's NIP-05 field to the identity in your Nostr app.
 
 ## Security
 

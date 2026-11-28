@@ -29,6 +29,7 @@ const ICONS = {
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
 };
 const icon = (name, extra = '') => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"${extra}>${ICONS[name]}</svg>`;
 
@@ -598,7 +599,9 @@ function siteSteps(site, status) {
     const {files, hasIndex} = fileInfo[site.name];
     content = hasIndex ? 'ok' : files.length ? 'warn' : 'todo';
   }
-  const live = status.state === 'ok' ? 'ok' : 'todo';
+  // Nostr identities are extra: they don't decide whether the site is live
+  const siteChecks = status.checks.filter(c => !c.id.startsWith('nostr'));
+  const live = siteChecks.length && worst(siteChecks.map(c => c.status)) === 'ok' ? 'ok' : 'todo';
   return [
     {name: 'DNS records', state: records},
     {name: 'Delegation', state: 'manual'},
@@ -707,6 +710,56 @@ function checksCard(status) {
   </section>`;
 }
 
+// Nostr identities on the name (NOSTR-RECORD.md): a _nostr TXT record each,
+// and the NIP-05 nostr.json file Caddy serves for them.
+function nostrCard(site, byId) {
+  const name = site.name;
+  const state = ui[name] || {};
+  const identities = site.nostr;
+  const fileCheck = byId['nostr-json'];
+  const form = state.nostrForm ? `
+    <form id="nostr-form" class="stack" style="margin-top: 16px; gap: 18px" novalidate>
+      <div>
+        <label class="field" for="nostr-local">Name</label>
+        <span class="hint">Leave empty for <strong>${esc(name)}</strong> itself, or type a name for <code>name@${esc(name)}</code>.</span>
+        <input type="text" id="nostr-local" autocomplete="off" spellcheck="false" placeholder="_" style="max-width: 240px">
+      </div>
+      <div>
+        <label class="field" for="nostr-pubkey">Public key</label>
+        <span class="hint">The npub from your Nostr app. Never paste your nsec.</span>
+        <input type="text" id="nostr-pubkey" autocomplete="off" spellcheck="false" placeholder="npub1…">
+      </div>
+      <div>
+        <label class="field" for="nostr-relays">Relays <span class="muted" style="font-weight: 400">(optional)</span></label>
+        <span class="hint">Where this key publishes, separated by commas.</span>
+        <input type="text" id="nostr-relays" autocomplete="off" spellcheck="false" placeholder="wss://relay.damus.io">
+      </div>
+      <div class="actions"><button type="submit" class="ink">Add identity</button><button type="button" id="nostr-cancel">Cancel</button></div>
+    </form>` : '';
+
+  return `<section class="card" aria-labelledby="nostr-h">
+    <div class="card-head"><h2 id="nostr-h">Nostr identities</h2>
+      ${state.nostrForm ? '' : `<button type="button" class="link" id="nostr-add">${identities.length ? 'Add another' : 'Add one'}</button>`}</div>
+    <p class="lead" style="margin-top: 6px">Make <strong>${esc(name)}</strong> a Nostr identity. Publish each <code>_nostr</code> record in the
+      <span class="mono">${esc(name)}</span> zone; Castell also serves <code>/.well-known/nostr.json</code> for NIP-05 clients.
+      <a href="https://github.com/galetaire/castell/blob/main/NOSTR-RECORD.md" target="_blank" rel="noopener">About the record</a></p>
+    ${identities.length ? `<div class="records">${identities.map(identity => `
+      <div>
+        <div class="record-head" style="margin-bottom: 8px"><span class="mono"><strong>${esc(identity.identifier)}</strong></span>
+          <span class="muted small mono" title="${esc(identity.npub)}">${esc(identity.npub.slice(0, 14))}…${esc(identity.npub.slice(-6))}</span>
+          <button type="button" class="link push" data-nostr-remove="${esc(identity.local)}">Remove</button></div>
+        ${recordCard('TXT', identity.relativeOwner, identity.value, byId[`nostr-${identity.local}`], false)}
+      </div>`).join('')}
+    </div>
+    <p class="small" style="margin-top: 12px">${fileCheck
+      ? `<span class="status-text ${fileCheck.status}">${icon({ok: 'check', warn: 'bang', fail: 'x'}[fileCheck.status])}NIP-05 file: ${esc(fileCheck.detail)}</span>`
+      : '<span class="muted">Run checks to test the records and the NIP-05 file.</span>'}</p>
+    <p class="muted small" style="margin-top: 6px">In your Nostr app, set the profile’s NIP-05 field to the identity (<code>_@${esc(name)}</code> shows as just <code>${esc(name)}</code>).</p>`
+    : state.nostrForm ? '' : '<p class="muted small">None yet.</p>'}
+    ${form}
+  </section>`;
+}
+
 // Stateless DANE: the site's certificate also carries the proofs (on-chain DS +
 // DNSSEC chain), so a Stateless DANE client can check it without DNS lookups.
 function sdaneCard(site) {
@@ -794,6 +847,8 @@ function renderSite(site) {
         </section>
 
         ${contentSection(site)}
+
+        ${nostrCard(site, byId)}
       </div>
 
       <div class="col-side">
@@ -930,6 +985,45 @@ function renderSite(site) {
     route();
     toast('New certificate issued with the same key. Your TLSA record is unchanged.');
   });
+
+  // Nostr identities: the whole list is saved at once
+  const saveNostr = (button, identities, message) => busy(button, async () => {
+    await api('PUT', `${siteUrl(name)}/nostr`, {identities});
+    state.nostrForm = false;
+    await refresh();
+    route();
+    toast(message);
+  });
+  const current = () => site.nostr.map(({local, pubkey, relays}) => ({local, pubkey, relays}));
+  const nostrAdd = document.getElementById('nostr-add');
+  if (nostrAdd) nostrAdd.onclick = () => {
+    state.nostrForm = true;
+    renderSite(site);
+    document.getElementById(site.nostr.some(i => i.local === '_') ? 'nostr-local' : 'nostr-pubkey').focus();
+  };
+  const nostrForm = document.getElementById('nostr-form');
+  if (nostrForm) {
+    nostrForm.onsubmit = event => {
+      event.preventDefault();
+      const pubkey = document.getElementById('nostr-pubkey').value.trim();
+      if (!pubkey) return toast('Paste the npub from your Nostr app.', true);
+      if (/^nsec1/i.test(pubkey)) return toast('That’s a secret key (nsec). Paste the public one, npub1…, and keep the nsec private.', true);
+      const identity = {
+        local: document.getElementById('nostr-local').value.trim() || '_',
+        pubkey,
+        relays: document.getElementById('nostr-relays').value,
+      };
+      saveNostr(event.submitter, [...current(), identity], 'Added. Publish its TXT record, then run checks.');
+    };
+    document.getElementById('nostr-cancel').onclick = () => {
+      state.nostrForm = false;
+      renderSite(site);
+    };
+  }
+  for (const button of app.querySelectorAll('[data-nostr-remove]')) {
+    button.onclick = event => saveNostr(event.currentTarget, current().filter(i => i.local !== button.dataset.nostrRemove),
+      'Removed. You can delete its TXT record at your DNS host.');
+  }
 
   // Stateless DANE proofs: fetching them takes a few seconds
   const sdaneAction = (id, label, request, done) => {
