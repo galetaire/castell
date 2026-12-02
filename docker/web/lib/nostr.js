@@ -9,6 +9,8 @@ const {UserError} = require('./errors');
 
 const MAX_IDENTITIES = 20;
 const MAX_RELAYS = 5;
+// NIP-17 asks inbox lists to stay small: one to three relays
+const MAX_INBOX = 3;
 const MAX_TXT = 255;
 const LOCAL_RE = /^(_|[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?)$/;
 const HEX_RE = /^[0-9a-f]{64}$/;
@@ -91,17 +93,20 @@ function normalizeLocal(input) {
   return local;
 }
 
-function normalizeRelays(input) {
+// A relay list, as an array or text separated by commas or spaces.
+// kind: what the list is called in messages ("relays" or "inbox relays").
+function normalizeRelays(input, {max = MAX_RELAYS, kind = 'relays'} = {}) {
   const list = Array.isArray(input) ? input : String(input || '').split(/[\s,]+/);
   const relays = [...new Set(list.map(r => String(r).trim().replace(/\/+$/, '')).filter(Boolean))];
   for (const relay of relays) {
     if (!RELAY_RE.test(relay)) throw new UserError(`"${relay}" is not a relay address. Relays start with wss://.`);
   }
-  if (relays.length > MAX_RELAYS) throw new UserError(`Up to ${MAX_RELAYS} relays per identity.`);
+  if (relays.length > max) throw new UserError(`Up to ${max} ${kind} per identity.`);
   return relays;
 }
 
-// The identities a site publishes: [{local, pubkey, relays}], locals unique.
+// The identities a site publishes: [{local, pubkey, relays, inbox?}], locals
+// unique. inbox (NIP-17 inbox relays) is only kept when it lists some.
 function normalizeIdentities(input) {
   if (!Array.isArray(input)) throw new UserError('Expected a list of Nostr identities.');
   if (input.length > MAX_IDENTITIES) throw new UserError(`Up to ${MAX_IDENTITIES} Nostr identities per name.`);
@@ -112,6 +117,8 @@ function normalizeIdentities(input) {
       pubkey: normalizePubkey(entry && entry.pubkey),
       relays: normalizeRelays(entry && entry.relays),
     };
+    const inbox = normalizeRelays(entry && entry.inbox, {max: MAX_INBOX, kind: 'inbox relays'});
+    if (inbox.length) identity.inbox = inbox;
     const label = identity.local === '_' ? 'the name itself' : `${identity.local}@`;
     if (seen.has(identity.local)) throw new UserError(`There are two identities for ${label}. Keep one.`);
     seen.add(identity.local);
@@ -131,11 +138,14 @@ const owner = (local, name) => (local === '_' ? `_nostr.${name}` : `${local}._no
 // The owner as entered inside the name's zone at the DNS host
 const relativeOwner = local => (local === '_' ? '_nostr' : `${local}._nostr`);
 
-function txtValue({pubkey, relays}) {
-  return `v=nostr1;pk=${pubkey}${relays && relays.length ? `;relays=${relays.join(',')}` : ''}`;
+function txtValue({pubkey, relays, inbox}) {
+  const list = (key, urls) => (urls && urls.length ? `;${key}=${urls.join(',')}` : '');
+  return `v=nostr1;pk=${pubkey}${list('relays', relays)}${list('inbox', inbox)}`;
 }
 
-// A TXT value as published, into {v, pk, relays}; null if it isn't a nostr1 record.
+const splitList = text => (text ? text.split(',').map(r => r.trim()).filter(Boolean) : []);
+
+// A TXT value as published, into {v, pk, relays, inbox}; null if it isn't a nostr1 record.
 function parseTxt(value) {
   const fields = {};
   for (const part of String(value).split(';')) {
@@ -146,11 +156,13 @@ function parseTxt(value) {
   return {
     v: fields.v,
     pk: fields.pk.toLowerCase(),
-    relays: fields.relays ? fields.relays.split(',').map(r => r.trim()).filter(Boolean) : [],
+    relays: splitList(fields.relays),
+    inbox: splitList(fields.inbox),
   };
 }
 
-// NIP-05: {"names": {local: hex}, "relays": {hex: [urls]}}
+// NIP-05: {"names": {local: hex}, "relays": {hex: [urls]}}. NIP-05 has no
+// inbox list, so inbox relays are only in the TXT record.
 function nostrJson(identities) {
   const doc = {names: {}};
   for (const {local, pubkey} of identities) doc.names[local] = pubkey;

@@ -27,7 +27,7 @@ one of its subdomains (`blog.ismael` gives `_nostr.blog.ismael`).
 One `TXT` record per identity, made of `key=value` pairs separated by `;`:
 
 ```
-v=nostr1;pk=<hex public key>[;relays=<url>[,<url>...]]
+v=nostr1;pk=<hex public key>[;relays=<url>[,<url>...]][;inbox=<url>[,<url>...]]
 ```
 
 | Key | Required | Meaning |
@@ -35,17 +35,44 @@ v=nostr1;pk=<hex public key>[;relays=<url>[,<url>...]]
 | `v` | yes, first | Always `nostr1`. Records with any other `v` are ignored. |
 | `pk` | yes | The public key, 64 lower-case hex characters (not `npub`), as in NIP-05. |
 | `relays` | no | Comma-separated relay URLs (`wss://` or `ws://`) where the key publishes, like NIP-05's `relays`. |
+| `inbox` | no | Comma-separated relay URLs (`wss://` or `ws://`) where the identity receives private messages ([NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md)), one to three of them. See [The `inbox` key](#the-inbox-key). |
 
 Unknown keys are ignored, so later versions can add some. Spaces around `;`,
 `=` and `,` are ignored. Publishers keep the value within one 255-byte string;
 readers join the strings of a record, so a longer value still parses.
 
-Example, for `ismael` and `ana@ismael`:
+Example, for `ismael`, `ana@ismael` and `hola@ismael`:
 
 ```
 _nostr.ismael.       300 IN TXT "v=nostr1;pk=42a819c635a6b6ea09e62dff3cc78bdf08b4d00a4b037893e0acd569f6f68978;relays=wss://relay.damus.io"
 ana._nostr.ismael.   300 IN TXT "v=nostr1;pk=ffa6edf6ac56d4501b81f5b0c875790a82bc3ec7a082679879d2b074e2327032"
+hola._nostr.ismael.  300 IN TXT "v=nostr1;pk=ffa6edf6ac56d4501b81f5b0c875790a82bc3ec7a082679879d2b074e2327032;inbox=wss://ona.ismael,wss://nos.lol"
 ```
+
+### The `inbox` key
+
+`inbox` says where to deliver private messages to the identity, as an `MX`
+record does for email. It's the name's counterpart of NIP-17's kind `10050`
+inbox list: the same kind of relays, but signed by the name instead of fetched
+from a relay. A sender that has validated the record can deliver without
+asking any relay first.
+
+- Keep it to one to three relays, as NIP-17 asks of kind `10050` lists. Each
+  should accept the identity's gift wraps (kind `1059`) and hand them only to
+  the identity, after NIP-42 sign-in.
+- List at least one relay that ordinary Nostr apps can reach. A relay at a
+  Handshake name (`wss://ona.ismael`) only works for senders that resolve
+  Handshake names.
+- A sender uses `inbox` when it's present. Without it, the sender falls back
+  to the key's kind `10050` list, fetched from `relays` or its usual relays.
+- `relays` and `inbox` are separate lists; a relay can appear in both.
+
+Readers that don't know `inbox` ignore it, like any unknown key, so adding it
+doesn't change how they check the identity. A record with `pk`, one `relays`
+URL and three `inbox` URLs still fits in one 255-byte string.
+
+Publishers that rewrite a record (to change `relays`, say) must keep the
+`inbox` key they found, and the other way round.
 
 ## Checking an identifier
 

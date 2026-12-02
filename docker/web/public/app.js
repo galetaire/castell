@@ -734,6 +734,11 @@ function nostrCard(site, byId) {
         <span class="hint">Where this key publishes, separated by commas.</span>
         <input type="text" id="nostr-relays" autocomplete="off" spellcheck="false" placeholder="wss://relay.damus.io">
       </div>
+      <div>
+        <label class="field" for="nostr-inbox">Inbox relays <span class="muted" style="font-weight: 400">(optional)</span></label>
+        <span class="hint">Where this identity receives private messages (NIP-17), up to three, separated by commas.</span>
+        <input type="text" id="nostr-inbox" autocomplete="off" spellcheck="false" placeholder="wss://nos.lol">
+      </div>
       <div class="actions"><button type="submit" class="ink">Add identity</button><button type="button" id="nostr-cancel">Cancel</button></div>
     </form>` : '';
 
@@ -994,7 +999,8 @@ function renderSite(site) {
     route();
     toast(message);
   });
-  const current = () => site.nostr.map(({local, pubkey, relays}) => ({local, pubkey, relays}));
+  // Every field of each saved identity, so re-saving the list keeps its inbox relays
+  const current = () => site.nostr.map(({local, pubkey, relays, inbox}) => ({local, pubkey, relays, inbox}));
   const nostrAdd = document.getElementById('nostr-add');
   if (nostrAdd) nostrAdd.onclick = () => {
     state.nostrForm = true;
@@ -1012,6 +1018,7 @@ function renderSite(site) {
         local: document.getElementById('nostr-local').value.trim() || '_',
         pubkey,
         relays: document.getElementById('nostr-relays').value,
+        inbox: document.getElementById('nostr-inbox').value,
       };
       saveNostr(event.submitter, [...current(), identity], 'Added. Publish its TXT record, then run checks.');
     };

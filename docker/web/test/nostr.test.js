@@ -39,14 +39,34 @@ test('identities: locals, relays and the 255-byte limit', () => {
   assert.throws(() => nostr.normalizeIdentities([{pubkey: HEX, relays: long}]), /255/);
 });
 
+test('identities: inbox relays', () => {
+  const [hola, ana] = nostr.normalizeIdentities([
+    {local: 'hola', pubkey: HEX, relays: [], inbox: 'wss://ona.ismael/, wss://nos.lol'},
+    {local: 'ana', pubkey: HEX, relays: [], inbox: ''},
+  ]);
+  assert.deepEqual(hola, {local: 'hola', pubkey: HEX, relays: [], inbox: ['wss://ona.ismael', 'wss://nos.lol']});
+  // No inbox: the identity is stored as before
+  assert.deepEqual(ana, {local: 'ana', pubkey: HEX, relays: []});
+  const four = ['a', 'b', 'c', 'd'].map(h => `wss://${h}.example`);
+  assert.throws(() => nostr.normalizeIdentities([{pubkey: HEX, inbox: four}]), /Up to 3 inbox relays/);
+  assert.throws(() => nostr.normalizeIdentities([{pubkey: HEX, inbox: 'https://example.com'}]), /wss:\/\//);
+  // relays and inbox together count toward the 255-byte string
+  const long = Array.from({length: 3}, (_, i) => `wss://relay-number-${i}.a-rather-long-domain-name.example`);
+  assert.throws(() => nostr.normalizeIdentities([{pubkey: HEX, relays: long, inbox: long}]), /255/);
+});
+
 test('record owner, value and parsing', () => {
   assert.equal(nostr.owner('_', 'ismael'), '_nostr.ismael');
   assert.equal(nostr.owner('ana', 'ismael'), 'ana._nostr.ismael');
   assert.equal(nostr.display('_', 'ismael'), 'ismael');
   const value = nostr.txtValue({pubkey: HEX, relays: ['wss://nos.lol']});
   assert.equal(value, `v=nostr1;pk=${HEX};relays=wss://nos.lol`);
-  assert.deepEqual(nostr.parseTxt(value), {v: 'nostr1', pk: HEX, relays: ['wss://nos.lol']});
-  assert.deepEqual(nostr.parseTxt(` v=nostr1 ; PK=${HEX.toUpperCase()} ; extra=1`), {v: 'nostr1', pk: HEX, relays: []});
+  assert.deepEqual(nostr.parseTxt(value), {v: 'nostr1', pk: HEX, relays: ['wss://nos.lol'], inbox: []});
+  assert.deepEqual(nostr.parseTxt(` v=nostr1 ; PK=${HEX.toUpperCase()} ; extra=1`), {v: 'nostr1', pk: HEX, relays: [], inbox: []});
+  const withInbox = nostr.txtValue({pubkey: HEX, relays: ['wss://nos.lol'], inbox: ['wss://ona.ismael', 'wss://nos.lol']});
+  assert.equal(withInbox, `v=nostr1;pk=${HEX};relays=wss://nos.lol;inbox=wss://ona.ismael,wss://nos.lol`);
+  assert.deepEqual(nostr.parseTxt(withInbox), {v: 'nostr1', pk: HEX, relays: ['wss://nos.lol'], inbox: ['wss://ona.ismael', 'wss://nos.lol']});
+  assert.equal(nostr.txtValue({pubkey: HEX, relays: [], inbox: ['wss://nos.lol']}), `v=nostr1;pk=${HEX};inbox=wss://nos.lol`);
   assert.equal(nostr.parseTxt(`v=nostr2;pk=${HEX}`), null);
   assert.equal(nostr.parseTxt(`nostr:${NPUB}`), null);
 });
